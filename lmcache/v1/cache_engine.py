@@ -550,6 +550,8 @@ class LMCacheEngine:
             the GPU.
         """
 
+        online_blending = bool(kwargs.get("online_blending", False))
+
         if mask is not None:
             num_required_tokens = torch.sum(mask).item()
         else:
@@ -576,6 +578,8 @@ class LMCacheEngine:
 
             # NOTE: Only check the first layer
             if not self.storage_manager.contains(keys_multi_layer[0]):
+                if online_blending:
+                    continue
                 break
 
             starts.append(start)
@@ -584,6 +588,7 @@ class LMCacheEngine:
 
             ret_mask[start:end] = True
 
+        mem_obj_consumer = None
         if keys:
             # Transpose the keys into layer major format
             keys_layer_major = [list(row) for row in zip(*keys, strict=False)]
@@ -610,7 +615,10 @@ class LMCacheEngine:
                 if layer_id == 0:
                     # NOTE(Yuwei): For sglang integration we need to provide retrieved
                     # tokens number in the first layer loading since there is no lookup
-                    yield torch.sum(ret_mask)
+                    if online_blending:
+                        yield ret_mask
+                    else:
+                        yield torch.sum(ret_mask)
                 else:
                     yield None
 
@@ -624,12 +632,16 @@ class LMCacheEngine:
             # If no cache are found, we still need to yield to avoid
             # `StopIteration`
             for layer_id in range(self.num_layers):
-                yield None
+                if layer_id == 0 and online_blending:
+                    yield ret_mask
+                else:
+                    yield None
 
         yield None
 
         # synchronize the last layer
-        next(mem_obj_consumer)
+        if mem_obj_consumer is not None:
+            next(mem_obj_consumer)
 
         retrieved_tokens = torch.sum(ret_mask)
         self.stats_monitor.on_retrieve_finished(monitor_req_id, retrieved_tokens)

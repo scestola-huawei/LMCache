@@ -612,6 +612,10 @@ class LMCacheConnectorV1Impl:
 
             self.use_layerwise = config.use_layerwise
             self.enable_blending = config.enable_blending
+            self.enable_online_blending = bool(
+                config.get_extra_config_value("enable_online_blending", False)
+                or getattr(config, "enable_online_blending", False)
+            )
 
             if self.enable_blending:
                 self.blender = LMCBlenderBuilder.get_or_create(
@@ -619,6 +623,10 @@ class LMCacheConnectorV1Impl:
                     self.lmcache_engine,
                     self.lmcache_engine.gpu_connector,
                     config,
+                )
+                logger.info(
+                    "LMCache blending mode: %s",
+                    "online" if self.enable_online_blending else "legacy",
                 )
 
             # Create lookup server using factory
@@ -850,6 +858,7 @@ class LMCacheConnectorV1Impl:
                         token_mask[:lmcache_cached_tokens],
                         kvcaches=kvcaches,
                         slot_mapping=slot_mapping[:lmcache_cached_tokens],
+                        online_blending=self.enable_online_blending,
                     )
                 else:
                     layerwise_retriever = self.lmcache_engine.retrieve_layer(
@@ -1164,11 +1173,20 @@ class LMCacheConnectorV1Impl:
 
         self._lookup_requests_in_step.append(lookup_id)
 
-        num_external_hit_tokens = self.lookup_client.lookup(
-            token_ids,
-            lookup_id=lookup_id,
-            request_configs=request_configs,
-        )
+        if self.enable_blending and self.enable_online_blending:
+            num_external_hit_tokens = len(token_ids)
+            logger.info(
+                "Reqid: %s, online blending enabled. "
+                "Treating all %d prompt tokens as blend candidates.",
+                request.request_id,
+                num_external_hit_tokens,
+            )
+        else:
+            num_external_hit_tokens = self.lookup_client.lookup(
+                token_ids,
+                lookup_id=lookup_id,
+                request_configs=request_configs,
+            )
 
         if num_external_hit_tokens is None:
             logger.info(
@@ -1185,7 +1203,10 @@ class LMCacheConnectorV1Impl:
         need_to_allocate = num_external_hit_tokens - num_computed_tokens
 
         # In, full-prompt-hit case, we need to recompute the last token
-        if num_external_hit_tokens == request.num_tokens:
+        if (
+            not (self.enable_blending and self.enable_online_blending)
+            and num_external_hit_tokens == request.num_tokens
+        ):
             need_to_allocate -= 1
 
         logger.info(

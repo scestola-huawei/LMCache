@@ -135,6 +135,11 @@ _CONFIG_DEFINITIONS: dict[str, dict[str, Any]] = {
         "default": False,
         "env_converter": _to_bool,
     },
+    "enable_online_blending": {
+        "type": bool,
+        "default": False,
+        "env_converter": _to_bool,
+    },
     "blend_recompute_ratios": {
         "type": Optional[list[float]],
         "default": None,
@@ -434,6 +439,13 @@ def _create_config_class():
 
 def _validate_config(self):
     """Validate configuration"""
+    if self.enable_online_blending and not self.enable_blending:
+        logger.warning(
+            "Automatically setting enable_blending=True because "
+            "enable_online_blending=True."
+        )
+        self.enable_blending = True
+
     # auto-adjust save_unfull_chunk for async loading to prevent CPU fragmentation
     if self.enable_async_loading or self.use_layerwise:
         logger.warning(
